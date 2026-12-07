@@ -1,0 +1,59 @@
+{
+  "requests": [
+    {
+      "request_id": "REQ-LAB-20261205-001",
+      "department": "急诊检验科",
+      "raw_query": "HS-CTNI 高敏肌钙蛋白I 100T serum Mindray CL-2000i",
+      "analyzer": "Mindray CL-2000i",
+      "channel_mode": "CLOSED",
+      "sample_type": "serum",
+      "desired_tests_per_kit": 100,
+      "request_ts": 1796428800,
+      "top_k": 5
+    },
+    {
+      "request_id": "REQ-LAB-20261205-002",
+      "department": "分子诊断中心",
+      "raw_query": "HBV-DNA 乙肝病毒核酸 48T plasma ABI 7500 开放通道",
+      "analyzer": "ABI 7500",
+      "channel_mode": "OPEN",
+      "sample_type": "plasma",
+      "desired_tests_per_kit": 48,
+      "request_ts": 1796428800,
+      "top_k": 5
+    },
+    {
+      "request_id": "REQ-LAB-20261205-003",
+      "department": "常规生化室",
+      "raw_query": "ALT 丙氨酸氨基转移酶 400T serum Beckman AU5800",
+      "analyzer": "Beckman AU5800",
+      "channel_mode": "OPEN",
+      "sample_type": "serum",
+      "desired_tests_per_kit": 400,
+      "request_ts": 1796428800,
+      "top_k": 5
+    },
+    {
+      "request_id": "REQ-LAB-20261205-004",
+      "department": "感染免疫组",
+      "raw_query": "PCT 降钙素原 50T plasma Mindray CL-2000i",
+      "analyzer": "Mindray CL-2000i",
+      "channel_mode": "CLOSED",
+      "sample_type": "plasma",
+      "desired_tests_per_kit": 50,
+      "request_ts": 1796428800,
+      "top_k": 5
+    },
+    {
+      "request_id": "REQ-LAB-20261205-005",
+      "department": "血栓与止血室",
+      "raw_query": "D-Dimer D-二聚体 100T plasma Sysmex CS-5100",
+      "analyzer": "Sysmex CS-5100",
+      "channel_mode": "CLOSED",
+      "sample_type": "plasma",
+      "desired_tests_per_kit": 100,
+      "request_ts": 1796428800,
+      "top_k": 5
+    }
+  ]
+}

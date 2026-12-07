@@ -1,0 +1,27 @@
+{
+  "policy_id": "IVD-COLDCHAIN-POLICY-2026",
+  "rule_precedence": [
+    "COLDCHAIN_BREAK",
+    "LOT_RECALLED",
+    "LOT_EXPIRED",
+    "INVALID_WINDOW",
+    "OPEN_VIAL_EXCEEDED",
+    "CHANNEL_MISMATCH",
+    "NEAR_EXPIRY_WARN"
+  ],
+  "hard_block_rules": [
+    "COLDCHAIN_BREAK",
+    "LOT_RECALLED",
+    "LOT_EXPIRED",
+    "INVALID_WINDOW",
+    "OPEN_VIAL_EXCEEDED",
+    "CHANNEL_MISMATCH"
+  ],
+  "soft_warn_rules": [
+    "NEAR_EXPIRY_WARN"
+  ],
+  "circuit_breaker": {
+    "max_banned_lots_ratio": 0.65,
+    "min_eligible_lots": 1
+  }
+}

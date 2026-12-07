@@ -1,0 +1,33 @@
+{
+  "bm25": {
+    "k1": 1.4,
+    "b": 0.75,
+    "min_token_len": 1
+  },
+  "vector_recall": {
+    "dim": 64,
+    "top_k": 12,
+    "analyzer_exact_bonus": 0.28,
+    "channel_compat_bonus": 0.18,
+    "methodology_bonus": 0.14,
+    "test_count_tolerance": 0.25
+  },
+  "coldchain": {
+    "refrigerated_min_c": 2.0,
+    "refrigerated_max_c": 8.0,
+    "frozen_min_c": -25.0,
+    "frozen_max_c": -15.0,
+    "max_excursion_minutes": 120,
+    "near_expiry_seconds": 2592000
+  },
+  "ips_blender": {
+    "min_propensity": 0.05,
+    "max_propensity": 0.98,
+    "rrf_k": 60,
+    "lex_weight": 0.45,
+    "vec_weight": 0.55,
+    "temperature": 1.25,
+    "ood_prob_threshold": 0.16,
+    "ood_sim_threshold": 0.12
+  }
+}
