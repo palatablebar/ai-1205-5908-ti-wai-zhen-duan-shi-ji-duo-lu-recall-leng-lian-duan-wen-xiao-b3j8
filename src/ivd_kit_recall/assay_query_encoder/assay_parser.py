@@ -8,6 +8,8 @@ import unicodedata
 from ivd_kit_recall.assay_query_encoder.contracts import (
     AssayQueryInput,
     EncodedAssayQuery,
+    ReagentLotRecord,
+    resolve_usage_scenario,
 )
 
 _TESTS_PATTERN = re.compile(r"(?<!\d)(\d{2,4})\s*[tT](?:ests?)?(?![a-zA-Z0-9])")
@@ -56,7 +58,6 @@ METHODOLOGY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "BIO": ("bio", "生化", "速率法", "氧化酶法", "au5800", "7600", "bs-2000"),
     "COAG": ("coag", "凝血", "免疫比浊", "sysmex", "cs-5100", "d-dimer"),
 }
-
 SAMPLE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "serum": ("serum", "血清"),
     "plasma": ("plasma", "血浆"),
@@ -66,6 +67,45 @@ SAMPLE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "urine": ("urine", "尿液", "尿"),
     "csf": ("csf", "脑脊液"),
 }
+
+
+def build_catalog_alias_map(lots: list[ReagentLotRecord]) -> dict[str, str]:
+    """Build a dynamic alias vocabulary from the indexed catalog.
+
+    The curated ``ASSAY_ALIAS_MAP`` is the shipped legacy lexicon.  After a
+    catalog index update, newly published aliases live on lot records
+    (``biomarkers`` / explicit ``aliases`` / assay code); harvesting them here
+    makes the encoder recognise new aliases instead of letting the stale
+    static vocabulary reject them.  Keys are NFKC-normalised lower-case terms
+    mapping to the canonical upper-case assay code.  First registration wins
+    on conflicting aliases so catalog order stays deterministic.
+    """
+    alias_map: dict[str, str] = {}
+    for lot in lots:
+        canonical = (lot.assay_code or "").strip().upper()
+        if not canonical:
+            continue
+        terms = [canonical, *lot.biomarkers, *lot.aliases]
+        for term in terms:
+            key = normalize_assay_text(str(term)).lower()
+            if len(key) < 2:
+                continue
+            alias_map.setdefault(key, canonical)
+    return alias_map
+
+
+def merge_alias_maps(
+    static_map: dict[str, str] | None = None,
+    catalog_alias_map: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Merge the shipped lexicon with catalog-derived aliases; catalog wins."""
+    merged: dict[str, str] = dict(static_map or ASSAY_ALIAS_MAP)
+    for key, canonical in (catalog_alias_map or {}).items():
+        norm_key = str(key or "").strip().lower()
+        norm_code = str(canonical or "").strip().upper()
+        if norm_key and norm_code:
+            merged[norm_key] = norm_code
+    return merged
 
 
 def normalize_assay_text(text: str) -> str:
@@ -146,8 +186,16 @@ def infer_methodology(tokens: list[str], analyzer: str, normalized_query: str) -
     return "UNKNOWN"
 
 
-def encode_assay_query(request: AssayQueryInput) -> EncodedAssayQuery:
-    """Parse raw clinical laboratory query into structured retrieval representation."""
+def encode_assay_query(
+    request: AssayQueryInput,
+    extra_alias_map: dict[str, str] | None = None,
+) -> EncodedAssayQuery:
+    """Parse raw clinical laboratory query into structured retrieval representation.
+
+    ``extra_alias_map`` carries catalog-index-derived aliases (refreshed on
+    every re-index) merged on top of the shipped static alias lexicon so that
+    newly published aliases are recognised immediately after a catalog update.
+    """
     warnings: list[str] = []
     combined_raw = " ".join(part for part in (request.raw_query, request.analyzer) if part).strip()
     normalized = normalize_assay_text(request.raw_query)
@@ -158,20 +206,28 @@ def encode_assay_query(request: AssayQueryInput) -> EncodedAssayQuery:
     tokens = tokenize_assay_text(combined_raw)
     query_tokens = tokenize_assay_text(normalized)
 
+    effective_alias_map = merge_alias_maps(ASSAY_ALIAS_MAP, extra_alias_map)
+
     assay_codes: list[str] = []
     biomarker_terms: list[str] = []
     lowered_full = normalized.lower()
-    for alias, canonical in ASSAY_ALIAS_MAP.items():
-        if alias in lowered_full or alias in query_tokens:
+    for alias, canonical in effective_alias_map.items():
+        alias_key = alias.lower()
+        if alias_key in lowered_full or alias_key in query_tokens:
             if canonical not in assay_codes:
                 assay_codes.append(canonical)
-            if alias not in biomarker_terms:
-                biomarker_terms.append(alias)
+            if alias_key not in biomarker_terms:
+                biomarker_terms.append(alias_key)
 
     desired_tests = request.desired_tests_per_kit or extract_tests_per_kit(normalized)
     sample_type = infer_sample_type(normalized, request.sample_type)
     channel_mode = infer_channel_mode(normalized, request.channel_mode)
     methodology = infer_methodology(tokens, request.analyzer, normalized)
+    usage_scenario = resolve_usage_scenario(
+        request.usage_scenario,
+        department=request.department,
+        raw_query=request.raw_query,
+    )
 
     if sample_type == "unknown":
         warnings.append("SAMPLE_TYPE_UNSPECIFIED")
@@ -193,4 +249,5 @@ def encode_assay_query(request: AssayQueryInput) -> EncodedAssayQuery:
         top_k=request.top_k,
         is_empty_query=is_empty,
         parse_warnings=tuple(warnings),
+        usage_scenario=usage_scenario,
     )

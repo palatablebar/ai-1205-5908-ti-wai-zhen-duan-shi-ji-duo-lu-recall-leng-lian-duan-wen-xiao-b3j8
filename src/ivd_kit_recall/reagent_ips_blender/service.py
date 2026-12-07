@@ -18,6 +18,7 @@ from ivd_kit_recall.reagent_ips_blender.ips_rank_blender import (
     stable_log_sum_exp,
     stable_softmax,
 )
+from ivd_kit_recall.reagent_ips_blender.ranking_policy import LotRankingFeatures
 
 
 class ReagentIpsBlenderService:
@@ -63,6 +64,8 @@ class ReagentIpsBlenderService:
         vec_hits: list[VectorRecallHit],
         gate_decisions: dict[str, LotGateDecision],
         top_k: int | None = None,
+        ranking_features: dict[str, LotRankingFeatures] | None = None,
+        scenario: str | None = None,
     ) -> BlendedRecallResult:
         """Blend lexical and vector candidates through cold-chain gate and IPS calibration."""
         return self._blender.blend(
@@ -71,6 +74,8 @@ class ReagentIpsBlenderService:
             vec_hits=vec_hits,
             gate_decisions=gate_decisions,
             top_k=top_k,
+            ranking_features=ranking_features,
+            scenario=scenario,
         )
 
     def calibrate_logits(self, logits: list[float], temperature: float | None = None) -> dict[str, Any]:

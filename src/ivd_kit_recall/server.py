@@ -24,6 +24,7 @@ from ivd_kit_recall.core.ivd_sqlite_wal import (
 )
 from ivd_kit_recall.ivd_dispatch_trace.service import IvdDispatchTraceService
 from ivd_kit_recall.lot_ban_registry.service import LotBanRegistryService
+from ivd_kit_recall.reagent_ips_blender.ranking_policy import LotRankingFeatures
 from ivd_kit_recall.reagent_ips_blender.service import ReagentIpsBlenderService
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -33,6 +34,7 @@ REGISTERED_ROUTES = (
     "POST /api/v1/ivd/recall",
     "POST /api/v1/ivd/lot/ban",
     "POST /api/v1/ivd/lot/restore",
+    "POST /api/v1/ivd/catalog/reload",
     "GET /api/v1/ivd/traces",
 )
 
@@ -92,12 +94,25 @@ class IvdPipelineEngine:
         self.catalog_lots = lots
         self.lex_recall.index_lots(lots)
         self.vec_recall.index_lots(lots)
+        # Refresh the catalog-derived alias vocabulary so a directory index
+        # update immediately recognises newly published aliases.
+        self.encoder.update_catalog_aliases(lots)
 
     def reload_catalog(self, catalog_path: str | Path) -> int:
         """Load and re-index a reagent lot catalog file."""
-        self.reference_ts, lots = self.encoder.load_reagent_lots(catalog_path)
+        self.catalog_path = Path(catalog_path)
+        self.reference_ts, lots = self.encoder.load_reagent_lots(self.catalog_path)
         self._reindex(lots)
         return len(lots)
+
+    def catalog_alias_stats(self) -> dict[str, Any]:
+        """Return catalog alias vocabulary diagnostics after the latest index."""
+        alias_map = self.encoder.catalog_alias_map
+        return {
+            "alias_vocab_size": len(alias_map),
+            "catalog_lot_count": len(self.catalog_lots),
+            "lex_vocab_size": self.lex_recall.get_stats().vocab_size,
+        }
 
     def execute_recall(
         self,
@@ -120,12 +135,19 @@ class IvdPipelineEngine:
             query=encoded_query,
             reference_ts=encoded_query.request_ts,
         )
+        # Post-gate ranking features: remaining shelf life + open-vial usable
+        # duration, packaging spec and stock, keyed by lot for the scenario policy.
+        ranking_features = {
+            lot.lot_id: LotRankingFeatures.from_lot(lot, encoded_query.request_ts)
+            for lot in self.catalog_lots
+        }
         blended = self.ips_blender.blend_candidates(
             query=encoded_query,
             lex_hits=lex_hits,
             vec_hits=vec_hits,
             gate_decisions=decisions,
             top_k=encoded_query.top_k,
+            ranking_features=ranking_features,
         )
         trace = self.dispatch_trace.record_dispatch(
             query=encoded_query,
@@ -267,6 +289,21 @@ def make_handler(engine: IvdPipelineEngine) -> type[BaseHTTPRequestHandler]:
                 if parsed.path == "/api/v1/ivd/lot/restore":
                     result = engine.restore_lot(body)
                     self._send_json(HTTPStatus.OK, result)
+                    return
+                if parsed.path == "/api/v1/ivd/catalog/reload":
+                    catalog_path = str(body.get("catalog_path") or "").strip()
+                    if not catalog_path:
+                        raise ValueError("catalog_path must be provided for catalog reload")
+                    reloaded = engine.reload_catalog(catalog_path)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "reloaded_lots": reloaded,
+                            "catalog_path": str(engine.catalog_path),
+                            "alias_vocab_size": engine.catalog_alias_stats()["alias_vocab_size"],
+                            "index_stats": engine.catalog_alias_stats(),
+                        },
+                    )
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {parsed.path}"})
             except RevisionConflictError as exc:

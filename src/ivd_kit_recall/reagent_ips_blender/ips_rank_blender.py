@@ -5,7 +5,10 @@ from __future__ import annotations
 import math
 
 from ivd_kit_recall.analyzer_vec_recall.contracts import VectorRecallHit
-from ivd_kit_recall.assay_query_encoder.contracts import EncodedAssayQuery
+from ivd_kit_recall.assay_query_encoder.contracts import (
+    EncodedAssayQuery,
+    SCENARIO_NEUTRAL,
+)
 from ivd_kit_recall.biomarker_lex_recall.contracts import LexicalRecallHit
 from ivd_kit_recall.coldchain_expiry_gate.contracts import LotGateDecision
 from ivd_kit_recall.lot_ban_registry.contracts import BanPolicySnapshot
@@ -13,6 +16,11 @@ from ivd_kit_recall.reagent_ips_blender.contracts import (
     BlendedCandidate,
     BlendedRecallResult,
     IpsBlenderConfig,
+)
+from ivd_kit_recall.reagent_ips_blender.ranking_policy import (
+    LotRankingFeatures,
+    guarded_ips_weight,
+    rank_row_features,
 )
 
 
@@ -93,9 +101,14 @@ class ReagentIpsBlender:
         vec_hits: list[VectorRecallHit],
         gate_decisions: dict[str, LotGateDecision],
         top_k: int | None = None,
+        ranking_features: dict[str, LotRankingFeatures] | None = None,
+        scenario: str | None = None,
     ) -> BlendedRecallResult:
-        """Fuse lexical + vector channels with IPS debiasing, compliance gate, and OOD guard."""
+        """Fuse lexical + vector channels with IPS debiasing, compliance gate, scenario ranking, and OOD guard."""
         limit = top_k if top_k is not None else query.top_k
+        policy_cfg = self.config.ranking
+        scenario = scenario or getattr(query, "usage_scenario", None) or SCENARIO_NEUTRAL
+        features_by_lot = ranking_features or {}
 
         # Collect quarantine notices for any recalled lots blocked by coldchain_expiry_gate
         recalled_ids: list[str] = []
@@ -185,13 +198,64 @@ class ReagentIpsBlender:
                 if l_hit is not None
                 else (v_hit.exposure_propensity if v_hit is not None else 0.5)
             )
-            ips_weight = compute_clipped_ips_weight(
+            raw_ips_weight = compute_clipped_ips_weight(
                 propensity,
                 self.config.min_propensity,
                 self.config.max_propensity,
             )
             base_fusion = 0.40 * quantile_blend + 0.30 * scaled_rrf + 0.30 * norm_score
-            blended_logit = base_fusion * ips_weight * 4.0
+            relevance_logit = base_fusion * 4.0
+
+            # Scenario-aware freshness/spec factors built from post-gate features.
+            features = features_by_lot.get(lot_id)
+            if features is None and decision is not None:
+                features = LotRankingFeatures.from_gate_decision(decision)
+            elif features is None:
+                features = LotRankingFeatures(lot_id=lot_id)
+            factor = rank_row_features(
+                features,
+                query.desired_tests_per_kit,
+                decision_remaining_seconds=(
+                    decision.remaining_shelf_seconds if decision is not None else None
+                ),
+                decision_open_remaining_hours=(
+                    getattr(decision, "open_vial_remaining_hours", None)
+                    if decision is not None
+                    else None
+                ),
+                scenario=scenario,
+                config=policy_cfg,
+            )
+            raw_remaining_seconds = features.remaining_shelf_seconds
+            if raw_remaining_seconds <= 0.0 and decision is not None:
+                raw_remaining_seconds = float(decision.remaining_shelf_seconds or 0.0)
+            raw_open_remaining = features.open_vial_remaining_hours
+            if raw_open_remaining is None and decision is not None:
+                raw_open_remaining = getattr(decision, "open_vial_remaining_hours", None)
+            # Clause C: the low-exposure IPS lift is guarded by expiry and spec
+            # alignment so a near-expiry small pack cannot win on the boost alone.
+            ips_weight = guarded_ips_weight(
+                raw_ips_weight,
+                factor["spec_fit"],
+                factor["shelf_health"],
+                policy_cfg,
+            )
+            # Exact match against a resolved alias (including catalog-published
+            # new aliases) gives the carrier a bounded promotion; shared assay
+            # aliases fire equally for all lots of the same assay and therefore
+            # do not perturb the scenario ordering between sibling batches.
+            alias_match_count = 0
+            if l_hit is not None and query.biomarker_terms:
+                matched_term_set = set(l_hit.matched_terms)
+                alias_match_count = sum(
+                    1 for term in query.biomarker_terms if term in matched_term_set
+                )
+            alias_bonus = self.config.alias_exact_bonus * min(2, alias_match_count)
+            blended_logit = (
+                relevance_logit * ips_weight
+                + factor["scene_adjustment"]
+                + alias_bonus
+            )
 
             raw_signal = max(cos_sim, min(1.0, l_score / 5.0))
             sku_code = l_hit.sku_code if l_hit is not None else v_hit.sku_code  # type: ignore[union-attr]
@@ -209,11 +273,21 @@ class ReagentIpsBlender:
                     "quantile_score": quantile_blend,
                     "rrf_score": rrf_blend,
                     "ips_weight": ips_weight,
+                    "raw_ips_weight": raw_ips_weight,
                     "blended_logit": blended_logit,
                     "raw_signal": raw_signal,
                     "analyzer_matched": bool(v_hit.analyzer_matched) if v_hit is not None else False,
                     "near_warn": near_warn,
                     "gate_reason": gate_reason,
+                    "usage_scenario": scenario,
+                    "freshness_score": factor["freshness_score"],
+                    "shelf_health": factor["shelf_health"],
+                    "open_health": factor["open_health"],
+                    "spec_fit": factor["spec_fit"],
+                    "scene_adjustment": factor["scene_adjustment"],
+                    "alias_bonus": alias_bonus,
+                    "remaining_shelf_seconds": raw_remaining_seconds,
+                    "open_vial_remaining_hours": raw_open_remaining,
                 }
             )
 
@@ -240,17 +314,44 @@ class ReagentIpsBlender:
         max_prob = max(probs)
         max_raw_sig = max(float(row["raw_signal"]) for row in eligible_rows)
         any_analyzer_match = any(bool(row["analyzer_matched"]) for row in eligible_rows)
+        # Instrument-model match across the raw vector channel (including lots the
+        # gate later blocks) is the weakest domain signal: a garbled query that
+        # only shares an analyzer model must still be refused.
+        any_analyzer_match_all = any(bool(hit.analyzer_matched) for hit in vec_hits)
+        analyzer_only_support = (
+            bool(getattr(self.config, "analyzer_only_ood", True))
+            and len(lex_hits) == 0
+            and len(query.assay_codes) == 0
+            and len(query.biomarker_terms) == 0
+            and any_analyzer_match_all
+        )
 
         # OOD rejection on weak raw semantic/lexical alignment or flat low probability
         no_domain_support = (
             len(lex_hits) == 0 and len(query.assay_codes) == 0 and not any_analyzer_match
         )
+        weak_alignment_ood = max_raw_sig < self.config.ood_sim_threshold
+        no_support_ood = no_domain_support and max_raw_sig < 0.35
+        flat_prob_ood = (
+            len(probs) >= 2
+            and max_prob < self.config.ood_prob_threshold
+            and len(lex_hits) == 0
+        )
         ood_rejected = (
-            max_raw_sig < self.config.ood_sim_threshold
-            or (no_domain_support and max_raw_sig < 0.35)
-            or (len(probs) >= 2 and max_prob < self.config.ood_prob_threshold and len(lex_hits) == 0)
+            weak_alignment_ood
+            or no_support_ood
+            or flat_prob_ood
+            or analyzer_only_support
         )
         if ood_rejected:
+            if analyzer_only_support:
+                ood_reason_code = "ANALYZER_ONLY_NO_ASSAY_SUPPORT"
+            elif weak_alignment_ood:
+                ood_reason_code = "WEAK_RAW_ALIGNMENT"
+            elif no_support_ood:
+                ood_reason_code = "NO_DOMAIN_SUPPORT"
+            else:
+                ood_reason_code = "FLAT_CALIBRATED_PROB"
             return BlendedRecallResult(
                 request_id=query.request_id,
                 status="OOD_REJECTED",
@@ -262,7 +363,8 @@ class ReagentIpsBlender:
                 policy_revision=self.active_snapshot.revision,
                 config_hash=self.active_snapshot.config_hash,
                 degraded_reason=(
-                    f"OOD query rejected: max_raw_signal={max_raw_sig:.4f} "
+                    f"OOD query rejected [{ood_reason_code}]: "
+                    f"max_raw_signal={max_raw_sig:.4f} "
                     f"max_calibrated_prob={max_prob:.4f}"
                 ),
             )
@@ -284,6 +386,16 @@ class ReagentIpsBlender:
                     calibrated_prob=prob,
                     near_expiry_warning=bool(row["near_warn"]),
                     gate_reason=str(row["gate_reason"]),
+                    usage_scenario=str(row.get("usage_scenario", scenario)),
+                    freshness_score=float(row.get("freshness_score", 0.0)),
+                    shelf_health=float(row.get("shelf_health", 0.0)),
+                    open_health=float(row.get("open_health", 0.0)),
+                    spec_fit=float(row.get("spec_fit", 1.0)),
+                    scene_adjustment=float(row.get("scene_adjustment", 0.0)),
+                    alias_match_bonus=float(row.get("alias_bonus", 0.0)),
+                    raw_ips_weight=float(row.get("raw_ips_weight", row["ips_weight"])),
+                    remaining_shelf_seconds=float(row.get("remaining_shelf_seconds", 0.0) or 0.0),
+                    open_vial_remaining_hours=row.get("open_vial_remaining_hours"),
                 )
             )
 

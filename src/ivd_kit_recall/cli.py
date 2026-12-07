@@ -137,6 +137,10 @@ def run_recall_kits(args: argparse.Namespace) -> dict[str, Any]:
         "desired_tests_per_kit": args.tests,
         "top_k": args.top_k,
     }
+    if getattr(args, "scenario", None):
+        payload["scenario"] = args.scenario
+    if getattr(args, "department", None):
+        payload["department"] = args.department
     return engine.execute_recall(payload)
 
 
@@ -186,6 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
     rec_p.add_argument("--sample-type", default="unknown")
     rec_p.add_argument("--tests", type=int, default=None)
     rec_p.add_argument("--top-k", type=int, default=5)
+    rec_p.add_argument(
+        "--scenario",
+        default=None,
+        help="取用场景: ROUTINE(常规/FEFO短效先用) | EMERGENCY(急诊/稳定少换批) | NEUTRAL",
+    )
+    rec_p.add_argument("--department", default=None, help="申请科室(如 急诊检验科/常规生化室)")
     rec_p.add_argument("--db", default=_default_db_path())
     rec_p.add_argument("--data", default=None)
 

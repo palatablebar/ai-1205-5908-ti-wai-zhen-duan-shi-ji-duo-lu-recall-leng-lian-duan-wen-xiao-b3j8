@@ -15,3 +15,7 @@ ivd-kit-recall = "ivd_kit_recall.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

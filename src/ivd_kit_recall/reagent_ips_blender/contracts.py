@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+from ivd_kit_recall.reagent_ips_blender.ranking_policy import RankingPolicyConfig
 
 
 @dataclass(frozen=True)
@@ -18,6 +20,9 @@ class IpsBlenderConfig:
     temperature: float = 1.25
     ood_prob_threshold: float = 0.16
     ood_sim_threshold: float = 0.12
+    analyzer_only_ood: bool = True
+    alias_exact_bonus: float = 0.4
+    ranking: RankingPolicyConfig = field(default_factory=RankingPolicyConfig)
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "IpsBlenderConfig":
@@ -31,6 +36,9 @@ class IpsBlenderConfig:
             temperature=max(0.05, float(payload.get("temperature", 1.25))),
             ood_prob_threshold=min(0.95, max(0.0, float(payload.get("ood_prob_threshold", 0.16)))),
             ood_sim_threshold=min(0.95, max(0.0, float(payload.get("ood_sim_threshold", 0.12)))),
+            analyzer_only_ood=bool(payload.get("analyzer_only_ood", True)),
+            alias_exact_bonus=max(0.0, float(payload.get("alias_exact_bonus", 0.4))),
+            ranking=RankingPolicyConfig.from_dict(payload.get("ranking")),
         )
 
 
@@ -51,6 +59,16 @@ class BlendedCandidate:
     calibrated_prob: float
     near_expiry_warning: bool
     gate_reason: str
+    usage_scenario: str = "NEUTRAL"
+    freshness_score: float = 0.0
+    shelf_health: float = 0.0
+    open_health: float = 0.0
+    spec_fit: float = 1.0
+    scene_adjustment: float = 0.0
+    alias_match_bonus: float = 0.0
+    raw_ips_weight: float = 1.0
+    remaining_shelf_seconds: float = 0.0
+    open_vial_remaining_hours: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize blended candidate to JSON-compatible dictionary."""
@@ -64,10 +82,24 @@ class BlendedCandidate:
             "quantile_score": round(self.quantile_score, 6),
             "rrf_score": round(self.rrf_score, 6),
             "ips_weight": round(self.ips_weight, 6),
+            "raw_ips_weight": round(self.raw_ips_weight, 6),
             "blended_logit": round(self.blended_logit, 6),
             "calibrated_prob": round(self.calibrated_prob, 6),
             "near_expiry_warning": self.near_expiry_warning,
             "gate_reason": self.gate_reason,
+            "usage_scenario": self.usage_scenario,
+            "freshness_score": round(self.freshness_score, 6),
+            "shelf_health": round(self.shelf_health, 6),
+            "open_health": round(self.open_health, 6),
+            "spec_fit": round(self.spec_fit, 6),
+            "scene_adjustment": round(self.scene_adjustment, 6),
+            "alias_match_bonus": round(self.alias_match_bonus, 6),
+            "remaining_shelf_seconds": round(self.remaining_shelf_seconds, 3),
+            "open_vial_remaining_hours": (
+                round(self.open_vial_remaining_hours, 3)
+                if self.open_vial_remaining_hours is not None
+                else None
+            ),
         }
 
 

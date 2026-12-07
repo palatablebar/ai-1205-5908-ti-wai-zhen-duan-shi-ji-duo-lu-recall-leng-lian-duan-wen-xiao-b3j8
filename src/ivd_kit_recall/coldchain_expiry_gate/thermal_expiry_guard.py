@@ -123,6 +123,14 @@ class ThermalExpiryGuard:
         if lot.open_vial_hours_limit > 0.0 and lot.open_vial_hours_used >= lot.open_vial_hours_limit:
             triggered.add("OPEN_VIAL_EXCEEDED")
 
+        # Remaining open-vial stability budget after gate release; feeds ranking.
+        if lot.open_vial_hours_limit > 0.0 and math.isfinite(lot.open_vial_hours_limit):
+            open_vial_remaining = max(
+                0.0, lot.open_vial_hours_limit - max(0.0, lot.open_vial_hours_used)
+            )
+        else:
+            open_vial_remaining = None
+
         if query is not None and query.channel_mode in {"CLOSED", "OPEN"}:
             if lot.channel_mode != query.channel_mode:
                 triggered.add("CHANNEL_MISMATCH")
@@ -156,4 +164,5 @@ class ThermalExpiryGuard:
             policy_revision=self.active_snapshot.revision,
             config_hash=self.active_snapshot.config_hash,
             detail_message=detail,
+            open_vial_remaining_hours=open_vial_remaining,
         )

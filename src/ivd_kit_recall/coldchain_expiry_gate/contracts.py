@@ -90,6 +90,7 @@ class LotGateDecision:
     policy_revision: int
     config_hash: str
     detail_message: str
+    open_vial_remaining_hours: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize gate decision to dictionary."""
@@ -102,6 +103,11 @@ class LotGateDecision:
             "triggered_rules": list(self.triggered_rules),
             "near_expiry_warning": self.near_expiry_warning,
             "remaining_shelf_seconds": self.remaining_shelf_seconds,
+            "open_vial_remaining_hours": (
+                round(self.open_vial_remaining_hours, 3)
+                if self.open_vial_remaining_hours is not None
+                else None
+            ),
             "policy_revision": self.policy_revision,
             "config_hash": self.config_hash,
             "detail_message": self.detail_message,

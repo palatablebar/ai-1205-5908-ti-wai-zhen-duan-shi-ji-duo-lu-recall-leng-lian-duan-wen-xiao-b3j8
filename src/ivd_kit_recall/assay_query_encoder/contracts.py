@@ -12,6 +12,82 @@ VALID_SAMPLE_TYPES = frozenset(
 VALID_CHANNEL_MODES = frozenset({"CLOSED", "OPEN", "ANY"})
 VALID_METHODOLOGIES = frozenset({"CLIA", "PCR", "BIO", "COAG", "UNKNOWN"})
 
+# 取用场景（usage scenario）：融合排序据此在“短效先用（FEFO 减报废）”与
+# “急诊稳定优先（减少换批/质控频次）”之间取舍。
+SCENARIO_ROUTINE = "ROUTINE"  # 常规/门诊/日常请领：效期 FEFO，短效批次优先消耗
+SCENARIO_EMERGENCY = "EMERGENCY"  # 急诊：长效期、开瓶余量充足、规格适配优先，减少换批质控
+SCENARIO_NEUTRAL = "NEUTRAL"  # 未给出场景线索：中性新鲜度质量排序，不做场景偏向
+VALID_USAGE_SCENARIOS = frozenset(
+    {SCENARIO_ROUTINE, SCENARIO_EMERGENCY, SCENARIO_NEUTRAL}
+)
+
+_EMERGENCY_SCENE_TOKENS = (
+    "急诊",
+    "抢救",
+    "应急",
+    "emergency",
+    "urgent",
+)
+_ROUTINE_SCENE_TOKENS = (
+    "常规",
+    "门诊",
+    "日常",
+    "普通",
+    "routine",
+    "outpatient",
+    "ordinary",
+    "fefo",
+    "first_expiry",
+)
+_NEUTRAL_SCENE_TOKENS = ("neutral", "auto", "default", "unspecified", "none", "未知", "默认")
+
+
+def _contains_any(text: str, tokens: tuple[str, ...]) -> bool:
+    return any(token in text for token in tokens)
+
+
+def normalize_usage_scenario(value: Any) -> str:
+    """Normalize an explicit scenario label (English code or Chinese alias) to canonical code."""
+    if value is None:
+        return ""
+    text = str(value).strip().lower()
+    if not text:
+        return ""
+    compact = text.replace("-", "_").replace(" ", "_")
+    if _contains_any(text, ("急诊", "抢救", "应急")) or _contains_any(compact, ("emergency", "urgent", "stat")):
+        return SCENARIO_EMERGENCY
+    if _contains_any(text, ("常规", "门诊", "日常", "普通")) or _contains_any(
+        compact, ("routine", "outpatient", "ordinary", "fefo", "first_expiry")
+    ):
+        return SCENARIO_ROUTINE
+    if _contains_any(compact, _NEUTRAL_SCENE_TOKENS):
+        return SCENARIO_NEUTRAL
+    # Unrecognized explicit labels are treated as neutral rather than guessed.
+    return SCENARIO_NEUTRAL
+
+
+def resolve_usage_scenario(
+    explicit: Any = None,
+    department: str = "",
+    raw_query: str = "",
+) -> str:
+    """Resolve the dispatch usage scenario from explicit field, department, and query text.
+
+    Priority: a concrete explicit scenario code (ROUTINE/EMERGENCY) wins; an
+    explicit ``auto``/``neutral`` label or an absent field falls through to
+    department/query keyword cues; no cue yields ``NEUTRAL``.
+    """
+    explicit_code = normalize_usage_scenario(explicit)
+    if explicit_code in {SCENARIO_ROUTINE, SCENARIO_EMERGENCY}:
+        return explicit_code
+
+    context = f"{department or ''} {raw_query or ''}".lower()
+    if _contains_any(context, _EMERGENCY_SCENE_TOKENS):
+        return SCENARIO_EMERGENCY
+    if _contains_any(context, _ROUTINE_SCENE_TOKENS):
+        return SCENARIO_ROUTINE
+    return SCENARIO_NEUTRAL
+
 
 def _safe_float(value: Any, default: float) -> float:
     """Convert raw numeric field to finite float, falling back on NaN/Inf/invalid."""
@@ -50,6 +126,7 @@ class AssayQueryInput:
     request_ts: int = 1796428800
     top_k: int = 5
     department: str = "临床检验科"
+    usage_scenario: str = ""
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "AssayQueryInput":
@@ -70,6 +147,24 @@ class AssayQueryInput:
         req_ts = _safe_int(payload.get("request_ts"), 1796428800)
         top_k = max(1, min(50, _safe_int(payload.get("top_k"), 5)))
         dept = str(payload.get("department") or "临床检验科").strip()
+        scenario_raw = (
+            payload.get("usage_scenario")
+            or payload.get("scenario")
+            or payload.get("use_scenario")
+            or payload.get("usage_scene")
+            or payload.get("use_scene")
+            or payload.get("scene")
+            or payload.get("request_scene")
+            or payload.get("dispatch_scene")
+            or payload.get("request_scenario")
+            or payload.get("business_scene")
+            or payload.get("rank_scenario")
+            or payload.get("取用场景")
+            or payload.get("使用场景")
+            or payload.get("场景")
+            or ""
+        )
+        scenario = str(scenario_raw or "").strip()
         return cls(
             request_id=req_id,
             raw_query=raw_q,
@@ -80,6 +175,7 @@ class AssayQueryInput:
             request_ts=req_ts,
             top_k=top_k,
             department=dept,
+            usage_scenario=scenario,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -94,6 +190,7 @@ class AssayQueryInput:
             "request_ts": self.request_ts,
             "top_k": self.top_k,
             "department": self.department,
+            "usage_scenario": self.usage_scenario,
         }
 
 
@@ -115,6 +212,7 @@ class EncodedAssayQuery:
     top_k: int
     is_empty_query: bool
     parse_warnings: tuple[str, ...] = ()
+    usage_scenario: str = SCENARIO_NEUTRAL
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize encoded query to JSON-compatible dictionary."""
@@ -133,6 +231,7 @@ class EncodedAssayQuery:
             "top_k": self.top_k,
             "is_empty_query": self.is_empty_query,
             "parse_warnings": list(self.parse_warnings),
+            "usage_scenario": self.usage_scenario,
         }
 
 
@@ -170,6 +269,7 @@ class ReagentLotRecord:
     recalled: bool = False
     exposure_propensity: float = 0.5
     stock_kits: int = 0
+    aliases: tuple[str, ...] = ()
     malformed_fields: tuple[str, ...] = field(default=())
 
     @classmethod
@@ -250,6 +350,18 @@ class ReagentLotRecord:
             propensity = min(1.0, raw_prop)
 
         stock_kits = max(0, _safe_int(payload.get("stock_kits"), 0))
+
+        raw_aliases = payload.get("aliases")
+        if isinstance(raw_aliases, str):
+            raw_aliases = [raw_aliases]
+        alias_items = list(raw_aliases) if isinstance(raw_aliases, list) else []
+        if payload.get("alias"):
+            alias_items.append(payload.get("alias"))
+        aliases = tuple(
+            str(item).strip()
+            for item in alias_items
+            if item is not None and str(item).strip()
+        )
         return cls(
             lot_id=lot_id,
             sku_code=sku_code,
@@ -272,6 +384,7 @@ class ReagentLotRecord:
             recalled=bool(payload.get("recalled", False)),
             exposure_propensity=propensity,
             stock_kits=stock_kits,
+            aliases=aliases,
             malformed_fields=tuple(malformed),
         )
 
@@ -306,5 +419,6 @@ class ReagentLotRecord:
             "recalled": self.recalled,
             "exposure_propensity": self.exposure_propensity,
             "stock_kits": self.stock_kits,
+            "aliases": list(self.aliases),
             "malformed_fields": list(self.malformed_fields),
         }

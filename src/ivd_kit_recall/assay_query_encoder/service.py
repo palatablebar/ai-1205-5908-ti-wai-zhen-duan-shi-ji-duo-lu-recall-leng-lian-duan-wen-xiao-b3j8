@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ivd_kit_recall.assay_query_encoder.assay_parser import (
+    build_catalog_alias_map,
     encode_assay_query,
     tokenize_assay_text,
 )
@@ -21,20 +22,46 @@ from ivd_kit_recall.assay_query_encoder.contracts import (
 class AssayQueryEncoderService:
     """Service orchestrating clinical IVD query encoding and reagent lot normalization."""
 
-    def encode_request(self, payload: AssayQueryInput | dict[str, Any]) -> EncodedAssayQuery:
+    def __init__(self) -> None:
+        # Catalog-derived alias vocabulary; rebuilt on every catalog (re)index so
+        # newly published aliases are recognised after a directory index update.
+        self._catalog_alias_map: dict[str, str] = {}
+
+    @property
+    def catalog_alias_map(self) -> dict[str, str]:
+        """Return the current catalog-derived alias -> canonical assay code map."""
+        return dict(self._catalog_alias_map)
+
+    def update_catalog_aliases(
+        self, lots: list[ReagentLotRecord]
+    ) -> dict[str, str]:
+        """Rebuild the dynamic alias vocabulary from the indexed catalog lots."""
+        self._catalog_alias_map = build_catalog_alias_map(lots)
+        return self.catalog_alias_map
+
+    def encode_request(
+        self,
+        payload: AssayQueryInput | dict[str, Any],
+        alias_map: dict[str, str] | None = None,
+    ) -> EncodedAssayQuery:
         """Encode either an AssayQueryInput instance or raw dictionary payload."""
         request = (
             payload
             if isinstance(payload, AssayQueryInput)
             else AssayQueryInput.from_dict(payload)
         )
-        return encode_assay_query(request)
+        effective_aliases = (
+            alias_map if alias_map is not None else self._catalog_alias_map
+        )
+        return encode_assay_query(request, extra_alias_map=effective_aliases)
 
     def encode_batch(
-        self, payloads: list[AssayQueryInput | dict[str, Any]]
+        self,
+        payloads: list[AssayQueryInput | dict[str, Any]],
+        alias_map: dict[str, str] | None = None,
     ) -> list[EncodedAssayQuery]:
         """Encode multiple assay query requests in order."""
-        return [self.encode_request(item) for item in payloads]
+        return [self.encode_request(item, alias_map=alias_map) for item in payloads]
 
     def tokenize_lot_document(self, lot: ReagentLotRecord) -> list[str]:
         """Build normalized searchable token stream for a reagent lot."""
@@ -45,6 +72,7 @@ class AssayQueryEncoderService:
             lot.methodology,
             f"{lot.tests_per_kit}T",
             " ".join(lot.biomarkers),
+            " ".join(lot.aliases),
             " ".join(lot.sample_types),
             " ".join(lot.compatible_analyzers),
             lot.channel_mode,

@@ -59,10 +59,11 @@ class BiomarkerBm25Index:
         for lot in lots:
             self._lots[lot.lot_id] = lot
             weighted_terms: list[str] = []
-            # Up-weight assay code and biomarkers via controlled field repetition
+            # Up-weight assay code and biomarkers/controlled aliases via field repetition
             weighted_terms.extend(_extract_lex_terms(lot.assay_code) * 3)
             marker_tokens: set[str] = set()
-            for marker in lot.biomarkers:
+            marker_fields = (*lot.biomarkers, *lot.aliases)
+            for marker in marker_fields:
                 extracted = _extract_lex_terms(marker)
                 weighted_terms.extend(extracted * 2)
                 marker_tokens.update(extracted)

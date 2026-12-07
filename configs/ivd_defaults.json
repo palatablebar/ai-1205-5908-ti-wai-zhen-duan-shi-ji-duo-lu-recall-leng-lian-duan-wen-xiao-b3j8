@@ -28,6 +28,24 @@
     "vec_weight": 0.55,
     "temperature": 1.25,
     "ood_prob_threshold": 0.16,
-    "ood_sim_threshold": 0.12
+    "ood_sim_threshold": 0.12,
+    "analyzer_only_ood": true,
+    "alias_exact_bonus": 0.4,
+    "ranking": {
+      "shelf_horizon_seconds": 10368000,
+      "open_horizon_hours": 720,
+      "spec_fit_decay": 0.5,
+      "ips_lift_floor": 0.15,
+      "ips_spec_weight": 0.55,
+      "ips_shelf_weight": 0.45,
+      "neutral_quality_weight": 0.3,
+      "fefo_bonus_max": 1.3,
+      "emergency_stability_max": 0.7,
+      "emergency_shelf_weight": 0.45,
+      "emergency_open_weight": 0.25,
+      "emergency_spec_weight": 0.3,
+      "stock_bonus_max": 0.15,
+      "stock_horizon_kits": 24
+    }
   }
 }
